@@ -6,6 +6,4 @@ on:
 jobs:
   main:
     uses: ./.github/workflows/main.yml
-    with:
-      scope: prod
     secrets: inherit
