@@ -1,29 +1,30 @@
 name: Main
 
 on:
+  # The caller names only where to attest. The API token is never an input:
+  # dispatch inputs are shown in plain text in public run logs. The token is
+  # read from the org secret that matches the scope. A workflow_call caller
+  # must pass `secrets: inherit` so those org secrets are visible here.
   workflow_dispatch:
     inputs:
-      kosli_host:
-        description: 'Kosli host URL'
+      scope:
+        description: 'Where to attest'
         required: true
-        type: string
-      kosli_api_token:
-        description: 'Kosli API token'
-        required: true
-        type: string
+        type: choice
+        options: [staging, prod, both]
 
   workflow_call:
     inputs:
-      kosli_host:
+      scope:
         required: true
         type: string
-    secrets:
-      kosli_api_token:
-        required: true
 
 env:
-  KOSLI_HOST:      ${{ inputs.kosli_host }}
-  KOSLI_API_TOKEN: ${{ inputs.kosli_api_token || secrets.kosli_api_token }}
+  # Each branch tests scope, and the last is '', so an unknown scope gives an
+  # empty value, which the setup job rejects. The token expression is repeated
+  # in the build job's secrets, where env is not available.
+  KOSLI_HOST:      ${{ inputs.scope == 'prod' && 'https://app.kosli.com' || inputs.scope == 'staging' && 'https://staging.app.kosli.com' || inputs.scope == 'both' && 'https://app.kosli.com,https://staging.app.kosli.com' || '' }}
+  KOSLI_API_TOKEN: ${{ inputs.scope == 'prod' && secrets.KOSLI_API_TOKEN_PROD || inputs.scope == 'staging' && secrets.KOSLI_API_TOKEN_STAGING || inputs.scope == 'both' && format('{0},{1}', secrets.KOSLI_API_TOKEN_PROD, secrets.KOSLI_API_TOKEN_STAGING) || '' }}
   KOSLI_ORG:       ${{ vars.KOSLI_ORG }}
   KOSLI_FLOW:      ${{ github.event.repository.name }}-ci
   KOSLI_TRAIL:     ${{ github.sha}}
@@ -36,6 +37,7 @@ jobs:
     needs: []
     runs-on: ubuntu-latest
     outputs:
+      kosli_host:  ${{ steps.vars.outputs.kosli_host }}
       image_name:  ${{ steps.vars.outputs.image_name }}
       image_tag:   ${{ steps.vars.outputs.image_tag }}
       kosli_flow:  ${{ steps.vars.outputs.kosli_flow }}
@@ -47,6 +49,15 @@ jobs:
         with:
           egress-policy: audit
 
+      - name: Reject an unknown scope
+        # The Kosli CLI falls back to https://app.kosli.com when KOSLI_HOST is
+        # empty, so an empty host must stop the run before any kosli command.
+        run: |
+          if [ -z "${KOSLI_HOST}" ]; then
+            echo "Unknown scope '${{ inputs.scope }}': expected staging, prod or both"
+            exit 1
+          fi
+
       - uses: actions/checkout@v6
 
       - name: Prepare outputs for workflow jobs
@@ -55,6 +66,7 @@ jobs:
           IMAGE_NAME="ghcr.io/${{ github.repository }}"
           IMAGE_TAG=${GITHUB_SHA:0:7}
           {
+            echo "kosli_host=${KOSLI_HOST}"
             echo "image_name=${IMAGE_NAME}"
             echo "image_tag=${IMAGE_TAG}"
             echo "kosli_flow=${KOSLI_FLOW}"
@@ -110,12 +122,12 @@ jobs:
       checkout_fetch_depth: 1
       image_name: ${{ needs.setup.outputs.image_name }}
       image_tag: ${{ needs.setup.outputs.image_tag }}
-      kosli_host: ${{ inputs.kosli_host }}
+      kosli_host: ${{ needs.setup.outputs.kosli_host }}
       kosli_flow: ${{ needs.setup.outputs.kosli_flow }}
       kosli_trail: ${{ needs.setup.outputs.kosli_trail }}
       kosli_reference_name: artifact
     secrets:
-      kosli_api_token: ${{ inputs.kosli_api_token || secrets.kosli_api_token }}
+      kosli_api_token: ${{ inputs.scope == 'prod' && secrets.KOSLI_API_TOKEN_PROD || inputs.scope == 'staging' && secrets.KOSLI_API_TOKEN_STAGING || inputs.scope == 'both' && format('{0},{1}', secrets.KOSLI_API_TOKEN_PROD, secrets.KOSLI_API_TOKEN_STAGING) || '' }}
 
 
   attest-junit:
